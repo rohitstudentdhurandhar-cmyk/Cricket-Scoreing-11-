@@ -1,0 +1,389 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cricket Scoring 11</title>
+<meta name="claude:search" content="A manual cricket scoring app for local matches with squads, match history and tournaments. Score runs, extras and wickets, undo mistakes, and see batting and bowling figures on a scoreboard-style screen.">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&family=Barlow+Condensed:wght@700&display=swap" rel="stylesheet">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px);--bg:#eef2ec;--card:#fff;--ink:#15261d;--board:#14432c;--plate:#ffd84a;--ball:#a3212b;--line:#c9d4c9;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0e1712;--card:#18241d;--ink:#e8efe8;--line:#324338;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#0e1712;--card:#18241d;--ink:#e8efe8;--line:#324338;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px Barlow,sans-serif}
+main{max-width:480px;margin:auto;padding:12px}
+h1,.big{font-family:'Barlow Condensed',sans-serif;margin:0}
+.board{background:var(--board);color:#fff;border-radius:8px;padding:16px}
+.big{font-size:76px;line-height:1;color:var(--plate)}
+.row{display:flex;gap:8px;margin:8px 0}.row>*{flex:1;min-width:0}
+button,input,select{font:600 16px Barlow,sans-serif;padding:12px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink);width:100%}
+button{cursor:pointer}button:disabled{opacity:.4}
+.run{font:700 28px 'Barlow Condensed',sans-serif;border-radius:40px}
+.on,.go{background:var(--board);color:#fff}.out{background:var(--ball);color:#fff}
+label{display:block;flex:1;margin:8px 0}
+table{width:100%;border-collapse:collapse;margin:12px 0}td,th{padding:6px 2px;border-bottom:1px solid var(--line);text-align:right}td:first-child,th:first-child{text-align:left;overflow-wrap:anywhere}
+.balls{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}.balls span{background:#fff;color:#14432c;border-radius:20px;padding:2px 9px;font-weight:600}
+body.home{background:#0b3d91;color:#fff}body.home .board{background:#ffd21f;color:#0b2d6b}body.home button{background:#ffd21f;color:#0b2d6b;border-color:#ffd21f}
+</style>
+<main id="app"></main>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// STEP: paste your Firebase web config here
+const firebaseConfig={apiKey:"AIzaSyCuh2QeyWh5ZaEcl84JJYa6BXawjo9tQWM",authDomain:"cricket-scoreing-11-9ca59.firebaseapp.com",projectId:"cricket-scoreing-11-9ca59",storageBucket:"cricket-scoreing-11-9ca59.firebasestorage.app",messagingSenderId:"888650664143",appId:"1:888650664143:web:fb66536f4e61308b5e4fba"};
+</script>
+<script>
+const app=document.getElementById('app'),$=id=>document.getElementById(id);
+let D={matches:[],tours:[],logos:{},sq:{},hist:{}},M=null,extra='',wk=false;
+try{D=JSON.parse(localStorage.getItem('cs3'))||D}catch(e){}
+let full=false;
+const save=()=>{try{localStorage.setItem('cs3',JSON.stringify(D));full=false}catch(e){full=true}if(D.online)push()};
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const opts=(l,sel)=>l.map(x=>`<option${x===sel?' selected':''}>${esc(x)}</option>`).join('');
+const ov=b=>Math.floor(b/6)+'.'+b%6;
+const logo=t=>D.logos[t]?`<img src="${D.logos[t]}" alt="" width="28" height="28" style="vertical-align:middle;border-radius:50%"> `:'';
+const html=h=>app.insertAdjacentHTML('beforeend',h);
+function btn(t,f,c){const b=document.createElement('button');b.textContent=t;b.onclick=f;if(c)b.className=c;return b}
+function row(...e){const d=document.createElement('div');d.className='row';d.append(...e);app.append(d);return d}
+function twice(t,f){let a;const b=btn(t,()=>{if(a)return f();a=1;b.textContent='Tap again to delete'});return b}
+const top1=t=>{document.body.classList.remove('home');app.innerHTML=`<div class="board"><h1>${esc(t)}</h1></div>`;if(full)html('<p role="alert">Storage is full or blocked. Changes are not being saved.</p>');scrollTo(0,0)};
+const done=(m,k)=>{const i=m.inn[k];return i.w>=m.sq[i.team].length-1||i.end||i.balls>=(k&&m.ov2||m.overs)*6||(!m.test&&k==1&&i.r>=(m.target||m.inn[0].r+1))||(m.test&&k==3&&lead(m,i.team)>0)};
+const lead=(m,t)=>m.inn.reduce((a,i)=>a+(i.team==t?i.r:-i.r),0);
+function testResult(m){
+ if(m.draw)return {win:'',text:'Match drawn'};
+ const k=m.inn.length-1;if(k<2)return null;
+ const i=m.inn[k],d=lead(m,i.team),out=i.w>=m.sq[i.team].length-1,other=m.teams.find(t=>t!=i.team),lost={win:other,text:`${other} won by ${k==2?'an innings and ':''}${-d} run${d==-1?'':'s'}`};
+ if(k==2)return out&&d<0?lost:null;
+ if(d>0)return {win:i.team,text:`${i.team} won by ${m.sq[i.team].length-1-i.w} wickets`};
+ if(out)return d?lost:{win:'',text:'Match tied'};
+ return i.end?{win:'',text:'Match drawn'}:null;
+}
+function result(m){
+ if(m.test)return testResult(m);
+ if(m.inn.length<2||!done(m,1))return null;
+ const [a,b]=m.inn,d=(m.target?m.target-1:a.r)-b.r,n=d>0?d:m.sq[b.team].length-1-b.w,u=d>0?'run':'wicket';
+ return d?{win:d>0?a.team:b.team,text:`${d>0?a.team:b.team} won by ${n} ${u}${n==1?'':'s'}${m.target?' (DLS estimate)':''}`}:{win:'',text:'Match tied'};
+}
+function res_(u,w){const F=[1,.9,.78,.66,.53,.4,.29,.18,.1,.05][Math.max(0,Math.min(9,w))];return F*(1-Math.exp(-.035*Math.max(0,u)/F))}
+function home(){
+ M=null;top1('Cricket Scoring 11');document.body.classList.add('home');
+ row(btn('New match',()=>setup(),'go'),btn('Tournaments',tours));
+ row(btn('Add team',()=>{myTeams();$('mn').scrollIntoView();$('mn').focus()},'go'),btn('Add players',()=>addPlayers(),'go'));
+ row(btn('DLS rain calculator',dls,'go'));
+ row(btn('Online matches',online,'go'));
+ row(btn('Logout',()=>firebase.auth().signOut()));
+ html(`<p><small>Your user ID: ${esc(firebase.auth().currentUser.uid)}</small></p>`);
+ row(btn('Search',search,'go'));
+ row(btn('Player stats',()=>stats()),btn('Team history',teamHistory),btn('My teams',()=>myTeams()));
+ if(D.tours.length){html('<h2>Tournament history</h2>');D.tours.forEach(t=>row(btn(t.name,()=>tour(t))))}
+ html('<h2>Match history</h2>'+(D.matches.length?'':'<p>No matches yet. Tap “New match” to start.</p>'));
+ [...D.matches].reverse().forEach(m=>{const r=result(m);
+  html(`<p>${logo(m.teams[0])}<b>${esc(m.teams.join(' vs '))}</b><br>${esc([m.date,m.time,m.venue].filter(x=>x).join(', '))}, ${m.overs<9999?m.overs:'Unlimited'} overs. ${esc(r?r.text:'Unfinished')}${m.tid?'<br>Tournament: '+esc((D.tours.find(t=>t.id==m.tid)||{name:'deleted'}).name):''}${m.pom?'<br>Man of the Match: '+esc(m.pom):''}</p>`);
+  row(btn(r?'View scorecard':'Continue',()=>{M=m;draw()}),twice('Delete',()=>{D.matches=D.matches.filter(x=>x!==m);delete D.hist[m.id];unpub('matches/'+m.id);save();home()}));
+ });
+}
+function stats(t,q){
+ top1(t?t.name+' player stats':'Player stats');const P={};
+ D.matches.filter(m=>!t||m.tid==t.id).forEach(m=>{
+  const get=(team,n)=>P[team+'|'+n]=P[team+'|'+n]||{n,team,m:0,r:0,b:0,f:0,s:0,w:0,mom:0};
+  m.teams.forEach(team=>m.sq[team].forEach(n=>{const x=get(team,n);x.m++;if(m.pom==n)x.mom++}));
+  m.inn.forEach(i=>{i.bats.forEach(p=>{const x=get(i.team,p.n);x.r+=p.r;x.b+=p.b;x.f+=p.f;x.s+=p.s});const field=m.teams.find(a=>a!=i.team);Object.entries(i.bowl).forEach(([n,o])=>{const x=get(field,n);x.w+=o.w;x.bb=(x.bb||0)+o.b;x.rc=(x.rc||0)+o.r})});
+ });
+ const l=Object.values(P).filter(x=>!q||x.n==q).sort((a,b)=>b.r-a.r||b.w-a.w);
+ html(l.length?`<div style="overflow-x:auto"><table><tr><th>Player<th>M<th>Runs<th>Balls<th>4s<th>6s<th>SR<th>Wkts<th>ER<th>MoM</tr>${l.map(x=>`<tr><td>${face(x.team,x.n)}${esc(x.n)}<br><small>${esc(x.team)}</small><td>${x.m}<td>${x.r}<td>${x.b}<td>${x.f}<td>${x.s}<td>${x.b?(x.r*100/x.b).toFixed(1):'-'}<td>${x.w}<td>${x.bb?(x.rc*6/x.bb).toFixed(2):'-'}<td>${x.mom}</tr>`).join('')}</table></div>`:'<p>No matches yet.</p>');
+ row(btn('Back',()=>t?tour(t):home()));
+}
+function teamHistory(only){
+ top1('Team history');
+ const names=[...new Set(D.matches.flatMap(m=>m.teams))];
+ if(!names.length)html('<p>No matches yet.</p>');
+ names.filter(n=>typeof only!='string'||n==only).forEach(n=>{
+  const ms=D.matches.filter(m=>m.teams.includes(n)).reverse(),rs=ms.map(result).filter(r=>r),w=rs.filter(r=>r.win==n).length,t=rs.filter(r=>!r.win).length;
+  html(`<h2>${logo(n)}${esc(n)}</h2><p>Matches ${ms.length}, won ${w}, lost ${rs.length-w-t}, tied ${t}</p><p><b>Squad:</b> ${esc((D.sq[n]||[]).join(', '))}</p>`);
+  ms.forEach(m=>{const r=result(m);html(`<p>vs <b>${esc(m.teams.find(x=>x!=n))}</b>, ${esc(m.date)}<br>${m.inn.map(i=>`${esc(i.team)} ${i.r}/${i.w} (${ov(i.balls)})`).join(', ')}<br>${esc(r?r.text:'Unfinished')}</p>`)});
+ });
+ row(btn('Back',home));
+}
+function myTeams(edit){
+ top1('My teams');
+ Object.keys(D.sq).forEach(n=>{html(`<p>${logo(n)}<b>${esc(n)}</b><br>${esc(D.sq[n].join(', '))}</p>`);row(btn('Edit',()=>myTeams(n)),twice('Delete',()=>{delete D.sq[n];save();myTeams()}));
+  const inp=Object.assign(document.createElement('input'),{placeholder:'New player name'});
+  row(inp,btn('Add player',()=>{const v=inp.value.trim();if(!v||D.sq[n].includes(v))return inp.value='',inp.placeholder='Enter a new name';D.sq[n].push(v);save();myTeams()}))});
+ html(`<h2>${edit?'Edit team':'Add team'}</h2><label>Team name<input id="mn" value="${esc(edit||'')}" ${edit?'readonly':''}></label><label>Logo (optional)<input id="ml" type="file" accept="image/*"></label><label>Squad, one per line (at least 2)<textarea id="mp" rows="11" style="width:100%;font:inherit">${esc((D.sq[edit]||[]).join('\n'))}</textarea></label><div id="err" role="alert"></div>`);
+ let pic;$('ml').onchange=e=>{const f=e.target.files[0];if(!f)return;const im=new Image();im.onload=()=>{const c=document.createElement('canvas');c.width=c.height=64;c.getContext('2d').drawImage(im,0,0,64,64);pic=c.toDataURL('image/png')};im.src=URL.createObjectURL(f)};
+ row(btn('Back',home),btn('Save team',()=>{const n=$('mn').value.trim(),l=[...new Set($('mp').value.split('\n').map(x=>x.trim()).filter(x=>x))];if(!n||l.length<2)return $('err').textContent='Enter a team name and at least 2 different players.';D.sq[n]=l;if(pic)D.logos[n]=pic;save();myTeams()},'go'));
+}
+function search(){
+ top1('Search');
+ html('<label>Tournament, team or player<input id="q" type="search" placeholder="Type a name"></label><div id="out"></div>');
+ row(btn('Back',home));
+ $('q').oninput=()=>{
+  const q=$('q').value.trim().toLowerCase(),out=$('out');out.innerHTML='';if(!q)return;
+  const hit=s=>s.toLowerCase().includes(q),add=(label,f)=>{const d=document.createElement('div');d.className='row';d.append(btn(label,f));out.append(d)};
+  const played=D.matches.flatMap(m=>m.teams),teams=[...new Set([...Object.keys(D.sq),...played])];
+  D.tours.filter(t=>hit(t.name)).forEach(t=>add('Tournament: '+t.name,()=>tour(t)));
+  teams.filter(hit).forEach(n=>add('Team: '+n,()=>played.includes(n)?teamHistory(n):myTeams(n)));
+  const P=new Map();D.matches.forEach(m=>m.teams.forEach(t=>m.sq[t].forEach(p=>P.set(p+' ('+t+')',p))));
+  teams.forEach(t=>(D.sq[t]||[]).forEach(p=>P.set(p+' ('+t+')',p)));
+  [...P].filter(x=>hit(x[1])).forEach(([label,p])=>add('Player: '+label,()=>stats(null,p)));
+  if(!out.children.length)out.textContent='Nothing found.';
+ };
+}
+function addPlayers(team){
+ top1('Add players');const l=D.sq[team]||[];
+ html(`<datalist id="saved">${opts(Object.keys(D.sq))}</datalist><label>Team name<input id="at" list="saved" value="${esc(team||'')}"></label><label>Player name<input id="ap"></label><div id="ae" role="alert"></div>`);
+ $('at').onchange=()=>addPlayers($('at').value.trim());
+ row(btn('Add player',()=>{const t=$('at').value.trim(),p=$('ap').value.trim(),q=D.sq[t]||[];
+  if(!t||!p)return $('ae').textContent='Enter the team name and player name.';
+  if(q.includes(p))return $('ae').textContent='This player is already added.';
+  D.sq[t]=[...q,p];save();addPlayers(t);$('ap').focus()},'go'));
+ if(team)html(`<h2>${esc(team)}: ${l.length} players</h2>`);
+ l.forEach((p,k)=>{const r=row(Object.assign(document.createElement('span'),{textContent:(k+1)+'. '+p}),btn('Remove',()=>{l.splice(k,1);if(!l.length)delete D.sq[team];save();addPlayers(team)}));r.style.alignItems='center';r.firstChild.insertAdjacentHTML('afterbegin',face(team,p));html('<small>Add face photo</small>');row(photo(team,p))});
+ row(btn('Back',home));
+}
+function dls(){
+ top1('DLS rain calculator');
+ html('<p>Estimate only, not official DLS. For rain during the second innings.</p>'+[['n','Match overs',10],['s','Team 1 score',''],['u','Overs Team 2 has played (e.g. 3.2)',0],['w','Wickets Team 2 has lost',0],['v','New total overs for Team 2','']].map(([id,l,v])=>`<label>${l}<input id="d${id}" type="number" value="${v}"></label>`).join('')+'<h2 id="dr" role="status"></h2>');
+ row(btn('Back',home),btn('Calculate target',()=>{
+  const [n,s,u,w,v]=['n','s','u','w','v'].map(x=>$('d'+x).value===''?NaN:+$('d'+x).value);
+  const used=Math.floor(u)+Math.round(u%1*10)/6;
+  if(!(n>0&&s>=0&&u>=0&&Math.round(u%1*10)<6&&w>=0&&w<=9&&v>used&&v<=n))return $('dr').textContent='Check the numbers. New overs must be more than overs played and not more than match overs.';
+  const full=res_(n,0),r2=full-(res_(n-used,w)-res_(v-used,w)),t=Math.floor(s*r2/full)+1;
+  $('dr').textContent=`Target: ${t} in ${v} overs`;
+ },'go'));
+}
+function lineup(t,n){
+ const y=scrollY,q=D.sq[n]||[],pp=t.pp||11;top1(n+' lineup');
+ html(q.length?`<h2>Playing ${pp}</h2>`:'<p>No players added yet.</p>');
+ q.forEach((p,k)=>{if(k==pp)html('<h2>Reserves</h2>');const b=btn('Move up',()=>{[q[k-1],q[k]]=[q[k],q[k-1]];save();lineup(t,n)});b.disabled=!k;row(Object.assign(document.createElement('span'),{textContent:(k+1)+'. '+p}),b)});
+ row(btn('Add players',()=>addPlayers(n)),btn('Back to tournament',()=>tour(t),'go'));
+ scrollTo(0,y);
+}
+function replay(){
+ top1('DRS camera replay');
+ html('<label>Record a video or choose one<input id="cam" type="file" accept="video/*" capture="environment"></label><video id="vid" controls playsinline muted style="width:100%;background:#000"></video>');
+ const v=$('vid');let url;
+ $('cam').onchange=e=>{const f=e.target.files[0];if(!f)return;if(url)URL.revokeObjectURL(url);v.src=url=URL.createObjectURL(f)};
+ row(...[.25,.5,1].map(x=>btn(x+'x speed',()=>{v.playbackRate=x;v.play()})));
+ row(btn('◀ Step back',()=>{v.pause();v.currentTime=Math.max(0,v.currentTime-.04)}),btn('Step forward ▶',()=>{v.pause();v.currentTime+=.04}));
+ const Q=['Was it a no ball?','Did the ball pitch outside leg stump?','Did the ball hit the bat first?','Was the impact outside off stump while the batter played a shot?','Was the impact outside leg stump?','Would the ball have missed the stumps?'];
+ html('<h2>LBW check</h2>'+Q.map((q,j)=>`<label>${q}<select id="q${j}"><option value="">Choose</option><option>No</option><option>Yes</option></select></label>`).join('')+'<h2 id="lr" role="status"></h2>');
+ row(btn('Check LBW',()=>{const a=Q.map((q,j)=>$('q'+j).value);$('lr').textContent=a.includes('Yes')?'NOT OUT':a.includes('')?'Answer all the questions.':'OUT (LBW)'},'go'));
+ const show=(text,color)=>{const d=document.createElement('button');d.textContent=text;d.style.cssText=`position:fixed;inset:0;z-index:20;border:0;border-radius:0;color:#fff;background:${color};font:700 72px 'Barlow Condensed',sans-serif`;d.onclick=()=>d.remove();app.append(d)};
+ html('<h2>Show decision</h2>');
+ row(btn('OUT',()=>show('OUT','#a3212b'),'out'),btn('NOT OUT',()=>show('NOT OUT','#14432c'),'go'));
+ row(btn('Back to match',()=>{if(url)URL.revokeObjectURL(url);M?draw():home()},'go'));
+}
+function sch(t,id){
+ const s=(t.sch=t.sch||{})[id]||{};
+ row(...[['d','date','Match date'],['t','time','Match time'],['v','text','Venue']].map(([k,type,label])=>{const e=Object.assign(document.createElement('input'),{type,value:s[k]||'',placeholder:label,ariaLabel:label});e.onchange=()=>{s[k]=e.value;t.sch[id]=s;save()};return e}));
+}
+function graph(title,val){
+ const all=M.inn.map(i=>(i.tl||[]).filter(p=>p[0]));if(!all.some(a=>a.length))return;
+ const X=Math.max(6,...all.flat().map(p=>p[0])),Y=Math.ceil(Math.max(1,...all.flat().map(val))),C=['#2e8b57','#d98200','#2f6fd1','#a04fc0'];
+ const x=b=>30+b/X*280,y=v=>130-v/Y*115;
+ html(`<div style="border:1px solid var(--line);border-radius:8px;background:var(--card);padding:0 10px;margin:12px 0"><h2>${title}</h2><svg viewBox="0 0 320 150" width="100%" role="img" aria-label="${title}" fill="currentColor" font-size="10"><path d="M30 10V130H312" fill="none" stroke="currentColor"/><text x="2" y="19">${Y}</text><text x="16" y="133">0</text>${Array.from({length:Math.floor(X/6/Math.ceil(X/48))},(_,j)=>{const n=(j+1)*Math.ceil(X/48);return `<path d="M${x(n*6)} 10V133" stroke="currentColor" opacity=".2"/><text x="${x(n*6)}" y="143" text-anchor="middle">${n}</text>`}).join('')}<text x="2" y="148">Ov</text>${all.map((a,k)=>`<polyline fill="none" stroke="${C[k]}" stroke-width="2" points="${a.map(p=>x(p[0])+','+y(val(p))).join(' ')}"/>`+a.map(p=>`<circle cx="${x(p[0])}" cy="${y(val(p))}" r="${p[2]?4:1.5}" fill="${p[2]?'#d11f2f':C[k]}"/>`).join('')).join('')}</svg><p>${M.inn.map((i,k)=>`<b style="color:${C[k]}">■ ${esc(i.team)}</b>`).join(' ')}</p></div>`);
+}
+const face=(t,n)=>{const u=(D.faces||{})[t+'|'+n];return u?`<img src="${u}" alt="" width="36" height="36" style="vertical-align:middle;border-radius:50%"> `:''};
+function photo(t,n){const e=Object.assign(document.createElement('input'),{type:'file',accept:'image/*',ariaLabel:'Photo of '+n});e.onchange=()=>{const f=e.files[0];if(!f)return;const im=new Image();im.onload=()=>{const c=document.createElement('canvas'),z=Math.min(im.width,im.height);c.width=c.height=64;c.getContext('2d').drawImage(im,(im.width-z)/2,(im.height-z)/2,z,z,0,0,64,64);(D.faces=D.faces||{})[t+'|'+n]=c.toDataURL('image/jpeg',.7);save();addPlayers(t)};im.src=URL.createObjectURL(f)};return e}
+function drinks(name,min){
+ const d=document.createElement('button'),end=Date.now()+min*60000;
+ d.style.cssText='position:fixed;inset:0;z-index:20;border:0;border-radius:0;background:#14432c;color:#fff;font:700 40px sans-serif;white-space:pre-line';
+ const tick=()=>{const s=Math.max(0,Math.ceil((end-Date.now())/1000));d.textContent=min?`${name}\n${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}\n${s?'Tap to resume play':'Time is up. Tap to resume'}`:`${name}\nTap to continue`};
+ const t=setInterval(tick,500);tick();d.onclick=()=>{clearInterval(t);d.remove()};document.body.append(d);
+}
+let sent={},chain=Promise.resolve(),timer,netMsg='';
+const getDb=async()=>firebase.auth().currentUser?firebase.firestore():null;
+function push(){clearTimeout(timer);timer=setTimeout(()=>{chain=chain.then(async()=>{
+ const db=await getDb();if(!db){netMsg='Online is not available. Sign in and try again.';return}
+ for(const [c,l] of [['matches',D.matches],['tours',D.tours]])for(const x of l){const k=c+'/'+x.id,j=JSON.stringify(x);if(sent[k]!==j){await db.doc(k).set({j});sent[k]=j}}
+ netMsg='Your matches are uploaded.';
+}).catch(()=>{netMsg='Upload failed. Only the app owner can upload.'}).then(()=>{if($('net'))$('net').textContent=netMsg})},1500)}
+function unpub(k){if(D.online)chain=chain.then(async()=>{const db=await getDb();if(db){await db.doc(k).delete();delete sent[k]}}).catch(()=>{})}
+let stop;
+function online(){
+ top1('Online matches');
+ html('<p id="net" role="status"></p><label>Search player, team or tournament<input id="oq" type="search"></label><div id="ol"><p>Loading\u2026</p></div>');
+ let z;const up=btn('Upload my matches',()=>{if(!z){z=1;up.textContent='Tap again: viewers will see these';return}D.online=true;sent={};$('net').textContent='Uploading\u2026';save()});
+ row(up,btn('Refresh',online));row(btn('Back',home,'go'));
+ const box=$('ol'),q=$('oq');
+ (async()=>{
+  const db=await getDb();if(!db){box.textContent='Please sign in to view online matches.';return}
+  const read=async c=>(await db.collection(c).get()).docs.map(d=>JSON.parse(d.data().j));
+  let [ms,ts]=await Promise.all([read('matches'),read('tours')]);
+  const show=()=>{
+   const f=q.value.trim().toLowerCase(),P={};
+   const list=ms.sort((a,b)=>b.id-a.id).map(m=>({m,t:(ts.find(t=>t.id==m.tid)||{}).name||''})).filter(x=>[x.t,...x.m.teams,...x.m.teams.flatMap(n=>x.m.sq[n])].join('|').toLowerCase().includes(f));
+   list.forEach(({m})=>m.inn.forEach(i=>{const get=(t,n)=>P[t+'|'+n]=P[t+'|'+n]||{n,t,r:0,w:0};i.bats.forEach(p=>get(i.team,p.n).r+=+p.r);Object.entries(i.bowl).forEach(([n,o])=>get(m.teams.find(a=>a!=i.team),n).w+=+o.w)}));
+   const pl=Object.values(P).filter(p=>!f||(p.n+' '+p.t).toLowerCase().includes(f)).sort((a,b)=>b.r-a.r);
+   const open=[...box.querySelectorAll('details')].filter(d=>d.open).map(d=>d.id);setTimeout(()=>open.forEach(id=>{const d=$(id);if(d)d.open=true}));
+   box.innerHTML=(list.length?'':'<p>No matches found.</p>')+list.map(({m,t})=>{const res=result(m);return `<details id="m${+m.id}"><summary><b>${esc(m.teams.join(' vs '))}</b><br>${esc([t,m.date,m.venue].filter(x=>x).join(', '))}<br>${m.inn.map(i=>esc(`${i.team} ${i.r}/${i.w} (${ov(i.balls)})`)).join(', ')}<br>${esc(res?res.text:'In progress')}</summary>${m.inn.map(i=>`<table><tr><th>${esc(i.team)}<th>R<th>B</tr>${i.bats.map(p=>`<tr><td>${esc(p.n)}<br><small>${esc(p.out||'not out')}</small><td>${esc(p.r)}<td>${esc(p.b)}</tr>`).join('')}</table><table><tr><th>Bowler<th>O<th>R<th>W</tr>${Object.entries(i.bowl).map(([n,o])=>`<tr><td>${esc(n)}<td>${ov(+o.b)}<td>${esc(o.r)}<td>${esc(o.w)}</tr>`).join('')}</table>`).join('')}</details><hr>`}).join('')+(pl.length?`<h2>Players</h2><table><tr><th>Player<th>Runs<th>Wkts</tr>${pl.map(p=>`<tr><td>${esc(p.n)}<br><small>${esc(p.t)}</small><td>${p.r}<td>${p.w}</tr>`).join('')}</table>`:'');
+  };
+  q.oninput=show;show();
+  if(stop)stop();stop=db.collection('matches').onSnapshot(s=>{if(box.isConnected){ms=s.docs.map(d=>JSON.parse(d.data().j));show()}});
+ })().catch(()=>{box.textContent='Could not load. Tap Refresh to try again.'});
+}
+function setup(pre){
+ top1('New match');const lg=[];
+ html(`<datalist id="saved">${opts(Object.keys(D.sq))}</datalist><label>Players per side<input id="pp" type="number" min="2" value="${pre&&(D.tours.find(t=>t.id==pre.tid)||{}).pp||11}"></label>`);
+ $('pp').oninput=()=>[0,1].forEach(k=>$('p'+k).oninput());
+ [0,1].forEach(k=>{
+  const name=pre?pre.teams[k]:'';
+  html(`<label>Team ${k+1} name<input id="t${k}" list="saved" value="${esc(name)}" ${pre?'readonly':''}></label><label>Logo (optional)<input id="l${k}" type="file" accept="image/*"></label><label>Squad, one per line (no limit). Top names play<textarea id="p${k}" rows="5" style="width:100%;font:inherit">${esc((D.sq[name]||[]).join('\n'))}</textarea></label><div class="row"><label>Captain<select id="c${k}"></select></label><label>Wicketkeeper<select id="w${k}"></select></label></div>`);
+  const fill=()=>['c','w'].forEach(x=>{const v=$(x+k).value;$(x+k).innerHTML=opts(list(k).slice(0,+$('pp').value||11),v)});
+  $('p'+k).oninput=fill;$('t'+k).oninput=()=>{const q=D.sq[$('t'+k).value.trim()];if(q)$('p'+k).value=q.join('\n');fill()};fill();
+  $('l'+k).onchange=e=>{const f=e.target.files[0];if(!f)return;const im=new Image();im.onload=()=>{const c=document.createElement('canvas');c.width=c.height=64;c.getContext('2d').drawImage(im,0,0,64,64);lg[k]=c.toDataURL('image/png')};im.src=URL.createObjectURL(f)};
+ });
+ html(`<label>Match type<select id="ty"><option>Limited overs</option>${pre?'':'<option>Test match</option>'}</select></label><label>Overs (not used in Test)<select id="o">${Array.from({length:90},(_,j)=>j+1).map(n=>`<option${n==(pre?pre.overs:10)?' selected':''}>${n}</option>`).join('')}<option value="9999"${pre&&pre.overs==9999?' selected':''}>Unlimited</option></select></label><div class="row"><label>Toss won by<select id="tw"><option value="0">Team 1</option><option value="1">Team 2</option></select></label><label>Chose to<select id="td"><option>Bat</option><option>Bowl</option></select></label></div><div class="row"><label>Date<input id="md" type="date"></label><label>Time<input id="mt" type="time"></label></div><label>Venue<input id="mv" placeholder="Ground name"></label><div id="err" role="alert"></div>`);
+ const plan=pre&&((D.tours.find(t=>t.id==pre.tid)||{}).sch||{})[pre.fx];
+ if(plan){$('md').value=plan.d||'';$('mt').value=plan.t||'';$('mv').value=plan.v||''}
+ row(btn('Back',home),btn('Start match',()=>{
+  const t=[0,1].map(k=>$('t'+k).value.trim()||'Team '+(k+1));
+  if(t[0]==t[1])return $('err').textContent='Give the two teams different names.';
+  const m={id:Date.now(),date:new Date().toLocaleDateString(),teams:t,overs:+$('o').value,sq:{},cap:{},keep:{},pom:'',tid:pre&&pre.tid,fx:pre&&pre.fx};
+  t.forEach((n,k)=>{D.sq[n]=list(k);m.sq[n]=D.sq[n].slice(0,Math.max(2,Math.floor(+$('pp').value)||11));m.cap[n]=$('c'+k).value;m.keep[n]=$('w'+k).value;if(lg[k])D.logos[n]=lg[k]});
+  if($('md').value)m.date=$('md').value.split('-').reverse().join('/');m.time=$('mt').value;m.venue=$('mv').value.trim();if($('ty').value=='Test match'){m.test=true;m.overs=9999}const w=+$('tw').value,d=$('td').value;m.toss=`${t[w]} won the toss and chose to ${d.toLowerCase()}`;m.inn=[inning(t[d=='Bat'?w:1-w])];D.matches.push(m);M=m;save();draw();
+ },'go'));
+}
+function list(k){
+ const t=$('t'+k).value.trim()||'Team '+(k+1),l=[...new Set($('p'+k).value.split('\n').map(x=>x.trim()).filter(x=>x))];
+ if(l.length<2)for(let n=l.length+1;n<=11;n++)l.push(t+' player '+n);
+ return l;
+}
+const bat=n=>({n,r:0,b:0,f:0,s:0,out:''});
+const inning=team=>({team,r:0,w:0,balls:0,bats:[],st:0,ns:1,bowl:{},cur:'',last:'',over:[],ex:0,free:false,fall:[]});
+function act(fn){const h=D.hist[M.id]||[];D.hist={[M.id]:h};h.push(JSON.stringify(M));if(h.length>30)h.shift();fn();extra='';wk=false;save();draw()}
+function undo(){const old=JSON.parse(D.hist[M.id].pop());D.matches[D.matches.indexOf(M)]=M=old;extra='';wk=false;save();draw()}
+function ball(runs,out){act(()=>{
+ const i=M.inn[M.inn.length-1],s=i.bats[i.st],o=i.bowl[i.cur],wd=extra=='Wd',nb=extra=='Nb',bye=extra=='B'||extra=='Lb',legal=!wd&&!nb;
+ const total=runs+(legal?0:1),off=wd||bye?0:runs;
+ i.r+=total;s.r+=off;i.ex+=total-off;if(!wd)s.b++;
+ if(!wd&&!bye){if(runs==4)s.f++;if(runs==6)s.s++}
+ if(!bye)o.r+=total;if(legal){i.balls++;o.b++}
+ let tag=extra?(runs||'')+extra:''+runs;
+ if(runs%2)[i.st,i.ns]=[i.ns,i.st];
+ if(out){
+  const x=out.ns?i.ns:i.st,p=i.bats[x],f=out.by;
+  p.out=out.how=='run out'?`run out (${f})`:out.how=='caught'?`c ${f} b ${i.cur}`:out.how=='stumped'?`st ${f} b ${i.cur}`:`${out.how} b ${i.cur}`;
+  i.w++;if(out.how!='run out')o.w++;
+  i.fall.push(`${i.w}. ${p.n}, ${i.r}/${i.w} (${ov(i.balls)}): ${p.out}`);
+  tag=(runs||extra?tag+'+':'')+'W';
+  if(out.next){i.bats.push(bat(out.next));i[x==i.st?'st':'ns']=i.bats.length-1}
+ }
+ i.over.push(tag);(i.tl=i.tl||[]).push([i.balls,i.r,out?1:0]);if(nb)i.free=true;else if(legal)i.free=false;
+ if(legal&&i.balls%6==0){[i.st,i.ns]=[i.ns,i.st];i.last=i.cur;i.cur=''}
+})}
+function draw(){
+ const k=M.inn.length-1,i=M.inn[k],end=done(M,k)||!!M.draw,res=result(M),field=M.teams.find(t=>t!=i.team),s=i.bats[i.st],n=i.bats[i.ns];
+ const who=(p)=>p+(M.cap[i.team]==p?' (c)':'')+(M.keep[i.team]==p?' (wk)':'');
+ top1(M.teams.join(' vs '));
+ const need=M.test?`Day ${M.day||1} of 5. `+(k?`${i.team} ${lead(M,i.team)<0?'trail':'lead'} by ${Math.abs(lead(M,i.team))}. `:''):k?`Target ${M.target||M.inn[0].r+1}. Need ${(M.target||M.inn[0].r+1)-i.r}${M.overs<9999?' from '+((M.ov2||M.overs)*6-i.balls)+' balls':''}. `:'';
+ html(`<div class="board"><div>${logo(i.team)}${esc(i.team)}</div><div class="big">${i.r}/${i.w}</div><div>${ov(i.balls)} ${M.overs<9999?'of '+(k&&M.ov2||M.overs)+' overs':'overs (unlimited)'}. Run rate ${i.balls?(i.r*6/i.balls).toFixed(2):'0.00'}</div><p>${esc(res?res.text:need)}</p>${!end&&s?`<p>${face(i.team,s.n)}${esc(who(s.n))}* ${s.r} (${s.b})<br>${face(i.team,n.n)}${esc(who(n.n))} ${n.r} (${n.b})<br>${i.cur?'Bowler: '+face(field,i.cur)+esc(i.cur):''}</p>`:''}<div class="balls">${i.over.map(t=>`<span>${t}</span>`).join('')}</div>${i.free&&!end?'<b>Free hit</b>':''}</div>`);
+ html(`<p>${esc([M.date,M.time,M.venue].filter(x=>x).join(', '))}</p>`);
+ if(M.toss)html(`<p>${esc(M.toss)}</p>`);
+ if(end){
+  if(!res&&k<(M.test?3:1)){row(btn('Innings break (10 min)',()=>drinks('Innings break',10)));row(btn('Start next innings',()=>act(()=>M.inn.push(inning(M.teams.find(x=>x!=i.team)))),'go'));
+   const ahead=M.test&&k==1?-lead(M,i.team):0;
+   if(ahead>0){html(`<label>Follow-on margin (lead is ${ahead} runs)<input id="fm" type="number" value="${M.fo||200}"></label><div id="fe" role="alert"></div>`);row(btn('Enforce follow-on',()=>{const f=+$('fm').value;if(!(f>0&&ahead>=f))return $('fe').textContent='The lead is smaller than the follow-on margin.';act(()=>{M.fo=f;M.inn.push(inning(i.team))})}))}
+  }
+  else{html(`<label>Man of the Match<select id="pom"><option value="">Choose a player</option>${opts(M.teams.flatMap(t=>M.sq[t]),M.pom)}</select></label>`);$('pom').onchange=e=>{M.pom=e.target.value;save()}}
+ }else if(!s){
+  html(`<label>Striker<select id="a">${opts(M.sq[i.team])}</select></label><label>Non-striker<select id="b">${opts(M.sq[i.team],M.sq[i.team][1])}</select></label>`);
+  row(btn('Start innings',()=>{if($('a').value!=$('b').value)act(()=>i.bats=[bat($('a').value),bat($('b').value)])},'go'));
+ }else if(!i.cur){
+  html(`<label>Bowler for over ${i.balls/6+1}<select id="bw">${opts(M.sq[field].filter(x=>x!=i.last))}</select></label>`);
+  row(btn('Start over',()=>act(()=>{i.cur=$('bw').value;i.bowl[i.cur]=i.bowl[i.cur]||{b:0,r:0,w:0};i.over=[]}),'go'));
+ }else if(!wk){
+  row(...['Wd','Nb','B','Lb'].map((x,j)=>btn(['Wide','No ball','Bye','Leg bye'][j],()=>{extra=extra==x?'':x;draw()},extra==x?'on':'')));
+  const run=r=>{const b=btn(r,()=>ball(r),'run');b.disabled=!r&&(extra=='B'||extra=='Lb');return b};
+  row(...[0,1,2,3].map(run));row(run(4),run(6),btn('Wicket',()=>{wk=true;draw()},'out'));
+ }else{
+  const types=extra=='Wd'?['run out','stumped']:extra||i.free?['run out']:['bowled','caught','lbw','run out','stumped','hit wicket'];
+  const left=M.sq[i.team].filter(p=>!i.bats.some(b=>b.n==p));
+  html(`<label>How out<select id="how">${opts(types)}</select></label><label>Fielder (catch, run out, stumping)<select id="by">${opts(M.sq[field],M.keep[field])}</select></label><label>Who is out (run out only)<select id="who"><option value="">${esc(s.n)}</option><option value="1">${esc(n.n)}</option></select></label><label>Runs completed (run out only)<select id="rr">${opts(['0','1','2','3'])}</select></label><label>Next batter<select id="nx">${opts(left)}</select></label>`);
+  row(btn('Cancel',()=>{wk=false;draw()}),btn('Confirm wicket',()=>{const how=$('how').value,ro=how=='run out';ball(ro?+$('rr').value:0,{how,by:$('by').value,ns:ro&&$('who').value,next:$('nx').value})},'out'));
+ }
+ if(!res){
+  html(`<label>Add a player to this match<input id="np" placeholder="Player name"></label><label>Team<select id="nt">${opts(M.teams)}</select></label><div id="ne" role="alert"></div>`);
+  row(btn('Add player',()=>{const v=$('np').value.trim(),tm=$('nt').value;if(!v||M.sq[tm].includes(v))return $('ne').textContent='Enter a new name.';act(()=>{M.sq[tm].push(v);D.sq[tm]=[...new Set([...(D.sq[tm]||[]),v])]})}));
+ }
+ if(M.overs>=9999&&!end&&s){let z;const e=btn('End innings',()=>{if(z)return act(()=>i.end=true);z=1;e.textContent='Tap again to end innings'});row(e)}
+ if(s){
+  const used=t=>(M.drs||{})[k+'|'+t]||0;
+  html(`<h2>DRS review</h2><p>${M.teams.map(t=>esc(t)+': '+((M.test?3:2)-used(t))+' left').join(', ')}</p><label>Team asking for review<select id="dt">${opts(M.teams)}</select></label><label>Third umpire decision<select id="dd"><option>Overturned</option><option>Umpire’s call</option><option>Upheld</option></select></label><div id="de" role="alert"></div>`);
+  row(btn('Camera replay',replay,'go'));
+  row(btn('Record review',()=>{
+   const t=$('dt').value,d=$('dd').value;if(used(t)>=(M.test?3:2))return $('de').textContent='This team has no reviews left.';
+   const add=()=>{(M.log=M.log||[]).push(`${ov(M.inn[k].balls)} ov: ${t} review, ${d}`);if(d=='Upheld'){M.drs=M.drs||{};M.drs[k+'|'+t]=used(t)+1}};
+   if(d!='Overturned')return act(add);
+   const h=D.hist[M.id]||[],old=h.length&&JSON.parse(h[h.length-1]).inn[k];
+   if(!old||(t==i.team?old.w>=i.w:old.over.length>=i.over.length||old.w!=i.w))return $('de').textContent=t==i.team?'Review the wicket right after it is recorded.':'Review the not-out ball right after it is recorded.';
+   undo();add();save();draw();$('de').textContent=t==i.team?'Wicket removed. Now record that ball again as not out.':'Ball removed. Now record it again with Wicket.';
+  }));
+  if(M.log)html('<p>'+M.log.map(esc).join('<br>')+'</p>');
+ }
+ if(!res){
+  row(btn('Drinks break',()=>drinks('Drinks break',5),'go'));
+  if(M.test){
+   html(`<label>Day<select id="dy">${[1,2,3,4,5].map(n=>`<option value="${n}"${n==(M.day||1)?' selected':''}>Day ${n}</option>`).join('')}</select></label>`);$('dy').onchange=e=>act(()=>M.day=+e.target.value);
+   row(btn('Lunch break',()=>drinks('Lunch break',40)),btn('Tea break',()=>drinks('Tea break',20)),btn('Stumps',()=>{const day=M.day||1;act(()=>{if(day<5)M.day=day+1;else M.draw=true});drinks(day<5?'Stumps: end of day '+day:'Stumps on day 5: match drawn',0)}));
+   let z;const dr=btn('End match as draw',()=>{if(z)return act(()=>M.draw=true);z=1;dr.textContent='Tap again to draw the match'});row(dr);
+  }
+ }
+ const u=btn('Undo last',undo);u.disabled=!(D.hist[M.id]||[]).length;
+ row(u,btn('Swap strike',()=>{if(s&&!end)act(()=>[i.st,i.ns]=[i.ns,i.st])}));
+ row(btn('Score +1',()=>act(()=>{i.r++;i.ex++})),btn('Score −1',()=>{if(i.ex>0&&i.r>0)act(()=>{i.r--;i.ex--})}));
+ if(k&&!end&&M.overs<9999){html('<label>Rain: new total overs for this chase (DLS estimate)<input id="dl" type="number"></label>');row(btn('Revise target',()=>{const v=Math.floor(+$('dl').value),old=M.ov2||M.overs;if(!(v>0&&v<old&&v*6>i.balls))return;act(()=>{const w=i.w+11-M.sq[i.team].length,full=res_(M.overs,0);M.r2=(M.r2||full)-(res_(old-i.balls/6,w)-res_(v-i.balls/6,w));M.ov2=v;M.target=Math.floor(M.inn[0].r*M.r2/full)+1})}))}
+ if(res&&!res.win&&M.fx>=1000){html(`<label>Tied. Winner after Super Over<select id="sw"><option value="">Choose</option>${opts(M.teams,M.sw)}</select></label>`);$('sw').onchange=e=>{M.sw=e.target.value;save()}}
+ if(!k&&!M.test)html(`<label>Edit match overs<input id="eo" type="number" value="${M.overs<9999?M.overs:''}" placeholder="Unlimited"></label>`);
+ if(!k&&!M.test)$('eo').onchange=e=>{const v=Math.floor(+e.target.value);if(v>0&&v*6>=Math.max(...M.inn.map(x=>x.balls)))act(()=>M.overs=v);else draw()};
+ graph('Runs and wickets (red dots)',p=>p[1]);graph('Run rate',p=>p[1]*6/p[0]);
+ [...M.inn].reverse().forEach(x=>html(`<h2>${esc(x.team)} ${x.r}/${x.w} (${ov(x.balls)})</h2><table><tr><th>Batter<th>R<th>B<th>4s<th>6s<th>SR</tr>${x.bats.map(p=>`<tr><td>${face(x.team,p.n)}${esc(p.n)}<br><small>${esc(p.out||'not out')}</small><td>${p.r}<td>${p.b}<td>${p.f}<td>${p.s}<td>${p.b?(p.r*100/p.b).toFixed(1):'-'}</tr>`).join('')}</table><p>Extras: ${x.ex}</p><table><tr><th>Bowler<th>O<th>R<th>W<th>ER</tr>${Object.entries(x.bowl).map(([p,o])=>`<tr><td>${esc(p)}<td>${ov(o.b)}<td>${o.r}<td>${o.w}<td>${o.b?(o.r*6/o.b).toFixed(2):'-'}</tr>`).join('')}</table>${x.fall.length?'<b>Fall of wickets</b><br>'+x.fall.map(esc).join('<br>'):''}`));
+ if(M.pom)html(`<p>Man of the Match: <b>${esc(M.pom)}</b></p>`);
+ row(btn('Save and go home',()=>{save();home()},'go'));
+}
+function tours(){
+ top1('Tournaments');
+ D.tours.forEach(t=>row(btn(t.name,()=>tour(t)),twice('Delete',()=>{D.tours=D.tours.filter(x=>x!==t);unpub('tours/'+t.id);save();tours()})));
+ html('<label>Tournament name<input id="tn"></label><label>Teams, one per line<textarea id="tt" rows="5" style="width:100%;font:inherit"></textarea></label><label>Overs<select id="to">'+Array.from({length:90},(_,j)=>'<option'+(j==9?' selected':'')+'>'+(j+1)).join('')+'<option value="9999">Unlimited</select></label><div id="err" role="alert"></div>');
+ row(btn('Back',home),btn('Create tournament',()=>{const teams=[...new Set($('tt').value.split('\n').map(x=>x.trim()).filter(x=>x))];if(teams.length<2)return $('err').textContent='Add at least two teams.';D.tours.push({id:Date.now(),name:$('tn').value.trim()||'Tournament',teams,overs:+$('to').value});save();tours()},'go'));
+}
+function tour(t){
+ top1(t.name);
+ const tb={};t.teams.forEach(n=>tb[n]={n,p:0,w:0,l:0,t:0,pts:0,rf:0,bf:0,ra:0,ba:0});
+ D.matches.filter(m=>m.tid==t.id&&m.fx<1000).forEach(m=>{const r=result(m);if(!r)return;
+  m.teams.forEach(n=>{const x=tb[n];x.p++;if(!r.win){x.t++;x.pts++}else if(r.win==n){x.w++;x.pts+=2}else x.l++});
+  m.inn.forEach((i,k)=>{const lim=m.ov2||m.overs,b=!k&&m.ov2?lim*6:m.overs<9999&&i.w>=m.sq[i.team].length-1?(k?lim:m.overs)*6:i.balls,q=!k&&m.target?m.target-1:i.r,a=tb[i.team],c=tb[m.teams.find(n=>n!=i.team)];a.rf+=q;a.bf+=b;c.ra+=q;c.ba+=b})});
+ const nrr=x=>(x.bf?x.rf*6/x.bf:0)-(x.ba?x.ra*6/x.ba:0);
+ html(`<h2>Lineups (${t.teams.length} teams)</h2><label>Players per side<input id="tp" type="number" min="2" value="${t.pp||11}"></label>`);
+ $('tp').onchange=e=>{t.pp=Math.max(2,Math.floor(+e.target.value)||11);save();tour(t)};
+ t.teams.forEach(n=>{const l=(D.sq[n]||[]).slice(0,t.pp||11);html(`<p>${logo(n)}<b>${esc(n)}</b>: ${l.length} of ${t.pp||11}<br>${esc(l.join(', '))}</p>`);row(btn('Set lineup',()=>lineup(t,n)))});
+ if(!D.matches.some(m=>m.tid==t.id)){const inp=Object.assign(document.createElement('input'),{placeholder:'New team name'});row(inp,btn('Add team',()=>{const v=inp.value.trim();if(v&&!t.teams.includes(v)){t.teams.push(v);save();tour(t)}}))}
+ html(`<h2>Points table</h2><table><tr><th>Team<th>P<th>W<th>L<th>T<th>Pts<th>NRR</tr>${Object.values(tb).sort((a,b)=>b.pts-a.pts||nrr(b)-nrr(a)).map((x,k)=>`<tr><td>${k+1}. ${esc(x.n)}<td>${x.p}<td>${x.w}<td>${x.l}<td>${x.t}<td>${x.pts}<td>${nrr(x).toFixed(2)}</tr>`).join('')}</table><h2>Fixtures and results</h2>`);
+ let fx=0;
+ t.teams.forEach((a,x)=>t.teams.slice(x+1).forEach(b=>{const id=fx++,m=D.matches.find(m=>m.tid==t.id&&m.fx==id),r=m&&result(m);
+  html(`<p><b>${esc(a)} vs ${esc(b)}</b><br>${esc(r?r.text:m?'Unfinished':'Not played')}</p>`);
+  if(!m)sch(t,id);
+  row(btn(r?'View scorecard':m?'Continue':'Play match',()=>{if(m){M=m;draw()}else setup({teams:[a,b],overs:t.overs,tid:t.id,fx:id})}));
+ }));
+ const find=id=>D.matches.find(m=>m.tid==t.id&&m.fx==id),winner=id=>{const m=find(id),r=m&&result(m);return r?r.win||m.sw:''};
+ const ko=(title,id,a,b)=>{const m=find(id),r=m&&result(m);if(m)[a,b]=m.teams;html(`<p><b>${title}: ${esc(a||'To be decided')} vs ${esc(b||'To be decided')}</b><br>${esc(r?r.text:'')}</p>`);if(!m&&a&&b)sch(t,id);if(m||a&&b)row(btn(r?'View scorecard':m?'Continue':'Play match',()=>{if(m){M=m;draw()}else setup({teams:[a,b],overs:t.overs,tid:t.id,fx:id})}))};
+ const ready=Array.from({length:fx},(_,j)=>find(j)).every(m=>m&&result(m)),st=Object.values(tb).sort((a,b)=>b.pts-a.pts||nrr(b)-nrr(a)).map(x=>ready?x.n:'');
+ html('<h2>Knockouts</h2>'+(ready?'':'<p>Finish all league matches to unlock.</p>'));
+ if(t.teams.length>=4){ko('Semi-final 1',1000,st[0],st[3]);ko('Semi-final 2',1001,st[1],st[2]);ko('Final',1002,winner(1000),winner(1001))}else ko('Final',1002,st[0],st[1]);
+ if(winner(1002))html(`<h2>Champions: ${esc(winner(1002))}</h2>`);
+ row(btn('Player stats',()=>stats(t)));
+ row(btn('Back',tours),btn('Home',home));
+}
+let confirmation,verifier;
+function login(){
+ top1('Cricket Scoring 11');document.body.classList.add('home');
+ row(btn('Sign in with Gmail',()=>firebase.auth().signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(e=>$('le').textContent=e.message),'go'));
+ html('<label>Phone number with country code<input id="ph" type="tel" placeholder="+91XXXXXXXXXX"></label><div id="rc"></div>');
+ row(btn('Send OTP',()=>{verifier=verifier||new firebase.auth.RecaptchaVerifier('rc',{size:'invisible'});$('le').textContent='Sending\u2026';
+  firebase.auth().signInWithPhoneNumber($('ph').value.replace(/\s/g,''),verifier).then(c=>{confirmation=c;$('le').textContent='OTP sent.'}).catch(e=>{$('le').textContent=e.message;verifier.clear();verifier=null;$('rc').innerHTML=''})}));
+ html('<label>OTP<input id="otp" inputmode="numeric"></label><p id="le" role="alert"></p>');
+ row(btn('Verify OTP',()=>{if(!confirmation)return $('le').textContent='Send the OTP first.';confirmation.confirm($('otp').value.trim()).catch(()=>$('le').textContent='Wrong or expired OTP.')},'go'));
+}
+firebase.initializeApp(firebaseConfig);
+firebase.auth().onAuthStateChanged(u=>{if(u)home();else{if(stop){stop();stop=null}M=null;login()}});
+</script>
